@@ -66,6 +66,51 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(len(scan_folder(self.root)), 2)
         self.assertEqual(len(scan_folder(self.root, True)), 3)
 
+    def test_choose_folder_shows_books_and_includes_subfolders(self):
+        nested = self.root / 'nested'
+        nested.mkdir()
+        (nested / 'Another book.PDF').write_bytes(self.pdf.read_bytes())
+        app = Reader(self.root / 'folder-state')
+        try:
+            app.update()
+            app.change_home_view('Saved places', self.pdf)
+            app.query.set('no match')
+            app.category_filter.set('Politics')
+            app.recursive.set(False)
+            with patch('reader.filedialog.askdirectory', return_value=str(self.root)):
+                app.choose_folder()
+            app.update()
+            self.assertEqual(app.shelf_view, 'Books')
+            self.assertIsNone(app.saved_file)
+            self.assertEqual(app.query.get(), '')
+            self.assertEqual(app.category_filter.get(), 'All categories')
+            self.assertEqual(app.library_count['text'], '3 of 3 files')
+            self.assertEqual(len(app.paths), 3)
+            app.recursive.set(False)
+            app.refresh()
+            self.assertEqual(app.library_count['text'], '2 of 2 files')
+            with patch('reader.filedialog.askdirectory', return_value=''):
+                app.choose_folder()
+            self.assertFalse(app.recursive.get())
+            self.assertEqual(len(app.paths), 2)
+        finally:
+            app.shutdown()
+
+    def test_bad_optional_catalog_does_not_hide_readable_files(self):
+        catalog = self.root / '.quiet-reader-library.json'
+        app = Reader(self.root / 'bad-catalog-state')
+        try:
+            app.update()
+            app.store.data['folder'] = str(self.root)
+            for content in ('{broken', '[]', '{"books": null}'):
+                with self.subTest(content=content):
+                    catalog.write_text(content, encoding='utf-8')
+                    app.refresh()
+                    self.assertEqual(app.library_count['text'], '2 of 2 files')
+                    self.assertIn('catalog', app.folder_label['text'].lower())
+        finally:
+            app.shutdown()
+
     def test_categories_filter_sort_and_persistence(self):
         store = Store(self.root / 'categories')
         store.book(self.pdf).update(display_title='A report', author='Zeta Writer')

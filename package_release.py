@@ -73,7 +73,7 @@ def source_archive():
         for record in records:
             archive.write(cache / record['filename'], 'upstream/' + record['filename'], compress_type=zipfile.ZIP_STORED)
         archive.writestr('upstream/manifest.json', json.dumps(records, indent=2) + '\n')
-        archive.writestr('BUILD.txt', 'Quiet Reader 1.2.0\n\nWindows x64; Python 3.12 with Tkinter; PyInstaller 6.22.2; Inno Setup 7.1.0.\n'
+        archive.writestr('BUILD.txt', 'Quiet Reader 1.2.1\n\nWindows x64; Python 3.12 with Tkinter; PyInstaller 6.22.2; Inno Setup 7.1.0.\n'
                          'From Quiet Reader/: pip install -r requirements.txt\n'
                          'pip install pyinstaller==6.22.2\n'
                          'python package_release.py --build --compiler "path/to/ISCC.exe"\n\n'

@@ -25,7 +25,7 @@ from reader_runtime import hold_install_mutex
 from reader_appearance import AppearanceMixin, PALETTES, page_appearance
 
 BASE = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
-VERSION = '1.2.0'
+VERSION = '1.2.1'
 DEFAULT_CATEGORIES = ['EU', 'Economics', 'Politics', 'Data Science', 'Business & Management',
                       'Accounting & Finance', 'Cybersecurity', 'Philosophy', 'Society',
                       'Personal Development', 'Fiction & Fantasy', 'Sci-fi']
@@ -124,14 +124,18 @@ class Store:
         manifest = root / '.quiet-reader-library.json'
         if not manifest.is_file():
             return
-        catalog = json.loads(manifest.read_text(encoding='utf-8'))
+        catalog = json.loads(manifest.read_text(encoding='utf-8-sig'))
+        if not isinstance(catalog, dict) or not isinstance(catalog.get('books', []), list):
+            raise ValueError('Invalid library catalog')
         for entry in catalog.get('books', []):
+            if not isinstance(entry, dict) or not isinstance(entry.get('file'), str):
+                continue
             path = (root / entry['file']).resolve()
             if not path.is_relative_to(root) or not path.is_file():
                 continue
             state = self.book(path)
             for field in ('category', 'display_title', 'author'):
-                if field in entry:
+                if isinstance(entry.get(field), str):
                     state.setdefault(field, entry[field])
             state['path'] = str(path)
 
@@ -237,7 +241,7 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
         self.query.trace_add('write', lambda *_: self.fill_shelf())
         self.category_filter = tk.StringVar(value=self.store.data.get('category_filter', 'All categories'))
         self.sort_order = tk.StringVar(value=self.store.data.get('sort_order', 'Category'))
-        self.recursive = tk.BooleanVar(value=self.store.data.get('recursive', False))
+        self.recursive = tk.BooleanVar(value=self.store.data.get('recursive', True))
         self.zoom = 1.0
         style = ttk.Style(self)
         style.theme_use('clam')
@@ -512,13 +516,18 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
             self.fill_shelf()
 
     def choose_folder(self):
-        path = filedialog.askdirectory(title='Choose your books folder', initialdir=self.store.data.get('folder') or str(Path.home()))
+        path = filedialog.askdirectory(title='Choose a folder — books appear after selection', parent=self,
+                                       mustexist=True, initialdir=self.store.data.get('folder') or str(Path.home()))
         if path:
             self.store.data['folder'] = path
+            self.shelf_view = 'Books'
+            self.saved_file = None
+            self.recursive.set(True)
             self.query.set('')
             self.category_filter.set('All categories')
             self.show_shelf()
             self.refresh()
+            self.shelf_canvas.yview_moveto(0)
 
     def choose_file(self):
         path = filedialog.askopenfilename(title='Open a book or document', filetypes=[
@@ -537,12 +546,17 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
         self.save_store()
         if folder:
             try:
-                self.store.import_catalog(folder)
                 self.paths = scan_folder(folder, self.recursive.get())
                 self.folder_label.configure(text=Path(folder).name or folder)
             except (OSError, ValueError, KeyError) as error:
                 self.paths = []
                 self.folder_label.configure(text=f'Folder unavailable: {error}')
+            else:
+                # Optional titles/categories must never prevent listing readable files.
+                try:
+                    self.store.import_catalog(folder)
+                except (OSError, ValueError, KeyError) as error:
+                    self.folder_label.configure(text=f'{Path(folder).name or folder} · Could not load optional catalog')
         self.update_category_choices()
         self.save_store()
         self.fill_shelf()
@@ -612,7 +626,11 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
             has_folder = bool(self.store.data.get('folder'))
             text = 'No matching books' if query or self.category_filter.get() != 'All categories' else ('No books in this folder yet' if has_folder else 'A quieter way to read.')
             tk.Label(self.cards, text=text, bg='#f4f2ec', fg='#4e5947', font=('Georgia', 24)).grid(row=0, column=0, columnspan=columns, pady=(110, 12))
-            tk.Label(self.cards, text='Choose a folder of books, or open a single file to begin.\nYour place is saved whenever you turn a page.', bg='#f4f2ec', fg='#7b8075', font=('Segoe UI', 11), justify='center').grid(row=1, column=0, columnspan=columns, pady=12)
+            hint = ('Choose a folder of books, or open a single file to begin.\nYour place is saved whenever you turn a page.' if not has_folder else
+                    'Try clearing the search or choosing All categories.' if query or self.category_filter.get() != 'All categories' else
+                    'No supported books found. Choose another folder or open a file directly.' if self.recursive.get() else
+                    'Books inside subfolders are hidden. Turn on Subfolders above to include them.')
+            tk.Label(self.cards, text=hint, bg='#f4f2ec', fg='#7b8075', font=('Segoe UI', 11), justify='center').grid(row=1, column=0, columnspan=columns, pady=12)
             return
         colors = ['#667760', '#927256', '#626e79', '#836969', '#787151']
         # Shelf scanning never parses document content.

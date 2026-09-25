@@ -14,7 +14,8 @@ For a portable copy, extract **Quiet Reader - Windows.zip** and open
 **Quiet Reader.exe**. Keep the whole folder together.
 
 ## Read
-Choose a books folder or open a file. Use the arrow keys or scroll.
+Choose a books folder or open a file. Subfolders are included; uncheck **Subfolders** for just the selected folder.
+The folder picker shows folders only; books appear after selecting one. Use the arrow keys or scroll.
 **Appearance** adjusts the page. **F9** hides controls; **F11** fills the screen.
 **Ctrl+B** adds a bookmark; **Ctrl+N** adds a note. Both appear in **Saved places**.
 Your position saves automatically. Books stay unchanged and on your PC.

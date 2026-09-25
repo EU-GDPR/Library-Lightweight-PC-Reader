@@ -12,9 +12,9 @@
 [Setup]
 AppId={#ReaderAppId}
 AppName={#ReaderName}
-AppVersion=1.2.0
+AppVersion=1.2.1
 AppVerName={#ReaderName}
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.2.1.0
 DefaultDirName={localappdata}\Programs\Quiet Reader
 DefaultGroupName={#ReaderName}
 PrivilegesRequired=lowest
