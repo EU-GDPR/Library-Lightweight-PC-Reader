@@ -1,0 +1,28 @@
+# Only these public files belong in this repository.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/NOTICES.txt
+!/Quick Start.html
+!/requirements.txt
+!/Quiet Reader.spec
+!/installer.iss
+!/package_release.py
+!/reader.py
+!/reader_formats.py
+!/reader_scroll.py
+!/reader_saved.py
+!/reader_runtime.py
+!/reader_appearance.py
+!/assets/
+/assets/*
+!/assets/book.ico
+!/assets/reader.png
+!/tests/
+/tests/*
+!/tests/__init__.py
+!/tests/test_reader.py
+!/tests/test_reading_features.py
+!/tests/test_runtime.py
+!/tests/test_appearance.py

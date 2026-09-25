@@ -1,0 +1,9 @@
+PyMuPDF==1.28.2
+Pillow==12.3.0
+mobi==0.4.1
+mammoth==1.12.2
+cobble==0.1.4
+loguru==0.7.3
+standard-imghdr==3.13.0
+win32-setctime==1.2.0
+colorama==0.4.6
