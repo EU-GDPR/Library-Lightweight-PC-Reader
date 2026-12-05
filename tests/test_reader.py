@@ -58,6 +58,30 @@ class ReadingTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_large_shelf_scroll_and_search_reach_last_book(self):
+        app = Reader(self.root / 'shelf-state')
+        try:
+            app.update()
+            app.paths = [self.root / f'Volume {i:03}.pdf' for i in range(250)]
+            app.fill_shelf()
+            app.update()
+            self.assertLess(len(app._visible_rows), 10)
+            app.shelf_canvas.yview_moveto(1)
+            app.update()
+            last = len(app._shelf_rows) - 1
+            self.assertIn(last, app._visible_rows)
+            self.assertIn(app.paths[-1], app._shelf_rows[last])
+            self.assertLess(len(app._visible_rows), 10)
+            app.query.set('Volume 249')
+            app.update()
+            self.assertEqual(app.library_count['text'], '1 of 250 files')
+            self.assertIn(1, app._visible_rows)
+            app.change_home_view('Saved places')
+            app.update()
+            self.assertFalse(app._visible_rows)
+        finally:
+            app.shutdown()
+
     def test_scan_and_recursive(self):
         sub = self.root / 'nested'
         sub.mkdir()

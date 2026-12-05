@@ -1,4 +1,4 @@
-Quiet Reader 1.2.1
+Quiet Reader 1.2.2
 Licensed under GNU AGPL version 3; see LICENSE.
 Binary releases are accompanied by Quiet Reader - Source.zip.
 Dependencies are unmodified; LibreOffice is optional and is not bundled.

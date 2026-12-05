@@ -12,9 +12,9 @@
 [Setup]
 AppId={#ReaderAppId}
 AppName={#ReaderName}
-AppVersion=1.2.1
+AppVersion=1.2.2
 AppVerName={#ReaderName}
-VersionInfoVersion=1.2.1.0
+VersionInfoVersion=1.2.2.0
 DefaultDirName={localappdata}\Programs\Quiet Reader
 DefaultGroupName={#ReaderName}
 PrivilegesRequired=lowest
@@ -135,6 +135,7 @@ begin
     end;
     RemoveDir(CacheDir);
   end;
+  DeleteFile(DataDir + '\.quiet-reader.lock');
   if RemoveReadingData then begin
     DeleteFile(DataDir + '\reading.json');
     DeleteFile(DataDir + '\reading.tmp');

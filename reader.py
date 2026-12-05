@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections import Counter
+from bisect import bisect_right
+from itertools import groupby
 from pathlib import Path
 import queue
 import shutil
@@ -21,11 +22,11 @@ from PIL import Image, ImageOps, ImageTk
 from reader_formats import FORMATS, CONVERTED_FORMATS, prepare_file
 from reader_scroll import ContinuousPages
 from reader_saved import SavedPlacesMixin
-from reader_runtime import hold_install_mutex
+from reader_runtime import hold_install_mutex, profile_session
 from reader_appearance import AppearanceMixin, PALETTES, page_appearance
 
 BASE = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
-VERSION = '1.2.1'
+VERSION = '1.2.2'
 DEFAULT_CATEGORIES = ['EU', 'Economics', 'Politics', 'Data Science', 'Business & Management',
                       'Accounting & Finance', 'Cybersecurity', 'Philosophy', 'Society',
                       'Personal Development', 'Fiction & Fantasy', 'Sci-fi']
@@ -89,6 +90,7 @@ class Store:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.file = self.directory / 'reading.json'
+        self.path_keys = {}
         try:
             self.data = json.loads(self.file.read_text(encoding='utf-8'))
             if not isinstance(self.data, dict) or not isinstance(self.data.get('books', {}), dict):
@@ -98,7 +100,9 @@ class Store:
         self.data.setdefault('books', {})
 
     def book(self, path):
-        key = book_key(path)
+        key = self.path_keys.get(path)
+        if key is None:
+            key = self.path_keys[path] = book_key(path)
         if not isinstance(self.data['books'].get(key), dict):
             self.data['books'][key] = {}
         return self.data['books'][key]
@@ -325,10 +329,16 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
         bar = ttk.Scrollbar(area, command=self.shelf_canvas.yview)
         bar.pack(side='right', fill='y')
         self.shelf_canvas.pack(side='left', fill='both', expand=True)
-        self.shelf_canvas.configure(yscrollcommand=bar.set)
+        self._shelf_rows = []
+        self._row_tops = []
+        self._visible_rows = {}
+        def scrolled(first, last):
+            bar.set(first, last)
+            self.paint_shelf_rows()
+        self.shelf_canvas.configure(yscrollcommand=scrolled)
         self.cards = tk.Frame(self.shelf_canvas, bg='#f4f2ec')
         self.cards_id = self.shelf_canvas.create_window(0, 0, window=self.cards, anchor='nw')
-        self.cards.bind('<Configure>', lambda e: self.shelf_canvas.configure(scrollregion=self.shelf_canvas.bbox('all')))
+        self.cards.bind('<Configure>', lambda e: self._size_static_shelf())
         self.shelf_canvas.bind('<Configure>', self.shelf_resize)
         self.bind_all('<MouseWheel>', self.wheel)
         self.shelf_footer = tk.Label(self.shelf, text='Your books. Your pace. Everything stays on this PC.', bg='#f4f2ec', fg='#787b72', font=('Segoe UI', 9))
@@ -511,6 +521,8 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
     def shelf_resize(self, event):
         self.shelf_canvas.itemconfigure(self.cards_id, width=event.width)
         columns = max(2, event.width // 230)
+        for item, _ in self._visible_rows.values():
+            self.shelf_canvas.itemconfigure(item, width=event.width)
         if columns != self.columns:
             self.columns = columns
             self.fill_shelf()
@@ -541,6 +553,7 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
             self.open_book(path)
 
     def refresh(self):
+        self.store.path_keys.clear()
         folder = self.store.data.get('folder')
         self.store.data['recursive'] = self.recursive.get()
         self.save_store()
@@ -608,6 +621,12 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
             self.resume_button.pack(side='left', padx=8)
         else:
             self.resume_button.pack_forget()
+        self._shelf_rows = []
+        for item, frame in self._visible_rows.values():
+            self.shelf_canvas.delete(item)
+            frame.destroy()
+        self._visible_rows.clear()
+        self.shelf_canvas.itemconfigure(self.cards_id, state='normal')
         for child in self.cards.winfo_children():
             child.destroy()
         self.books_tab.configure(style='Selected.TButton' if self.shelf_view == 'Books' else 'TButton')
@@ -615,6 +634,7 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
         self.library_heading.configure(text='Your saved places' if self.shelf_view == 'Saved places' else 'Your bookshelf')
         if self.shelf_view == 'Saved places':
             self.fill_saved_places()
+            self.after_idle(self._size_static_shelf)
             return
         query = self.query.get().casefold()
         paths = shelf_paths(self.paths, self.store, query, self.category_filter.get(), self.sort_order.get())
@@ -623,6 +643,7 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
         for col in range(12):
             self.cards.columnconfigure(col, weight=1 if col < columns else 0, uniform='cards' if col < columns else '')
         if not paths:
+            self.after_idle(self._size_static_shelf)
             has_folder = bool(self.store.data.get('folder'))
             text = 'No matching books' if query or self.category_filter.get() != 'All categories' else ('No books in this folder yet' if has_folder else 'A quieter way to read.')
             tk.Label(self.cards, text=text, bg='#f4f2ec', fg='#4e5947', font=('Georgia', 24)).grid(row=0, column=0, columnspan=columns, pady=(110, 12))
@@ -632,57 +653,101 @@ class Reader(AppearanceMixin, SavedPlacesMixin, tk.Tk):
                     'Books inside subfolders are hidden. Turn on Subfolders above to include them.')
             tk.Label(self.cards, text=hint, bg='#f4f2ec', fg='#7b8075', font=('Segoe UI', 11), justify='center').grid(row=1, column=0, columnspan=columns, pady=12)
             return
+        self.shelf_canvas.itemconfigure(self.cards_id, state='hidden')
+        # Each row contains either a category heading or a tuple of book paths.
+        grouped = self.sort_order.get() == 'Category'
+        groups = groupby(paths, lambda p: library_category(self.store.book(p))) if grouped else [(None, paths)]
+        rows, tops, top = [], [], 0
+        point = self.winfo_fpixels('1p')
+        for category, members in groups:
+            books = list(members)
+            if grouped:
+                rows.append(f'{category}  ·  {len(books)}')
+                tops.append(top)
+                top += int(32 + 24 * point)
+            for index in range(0, len(books), columns):
+                row = tuple(books[index:index + columns])
+                rows.append(row)
+                tops.append(top)
+                states = [self.store.book(path) for path in row]
+                height = 295 + 26 * point
+                if any(state.get('author') for state in states):
+                    height += 12 + 12 * point
+                if any(state.get('marks') or state.get('notes') for state in states):
+                    height += 12 + 13 * point
+                top += int(height)
+        self._row_tops = tops
+        self._shelf_rows = rows
+        self.shelf_canvas.configure(scrollregion=(0, 0, self.shelf_canvas.winfo_width(), top))
+        self.paint_shelf_rows()
+
+    def _size_static_shelf(self):
+        if not self._shelf_rows:
+            self.shelf_canvas.configure(scrollregion=self.shelf_canvas.bbox(self.cards_id))
+
+    def paint_shelf_rows(self):
+        if not self._shelf_rows:
+            return
+        canvas = self.shelf_canvas
+        y = canvas.canvasy(0)
+        first = max(0, bisect_right(self._row_tops, y) - 2)
+        stop = min(len(self._shelf_rows), bisect_right(self._row_tops, y + canvas.winfo_height()) + 1)
+        for index in list(self._visible_rows):
+            if not first <= index < stop:
+                item, frame = self._visible_rows.pop(index)
+                canvas.delete(item)
+                frame.destroy()
+        for index in range(first, stop):
+            if index in self._visible_rows:
+                continue
+            frame = tk.Frame(canvas, bg='#f4f2ec')
+            item = canvas.create_window(0, self._row_tops[index], width=max(1, canvas.winfo_width()),
+                                        window=frame, anchor='nw')
+            self._visible_rows[index] = item, frame
+            row = self._shelf_rows[index]
+            if isinstance(row, str):
+                tk.Label(frame, text=row, font=('Georgia', 18), bg='#f4f2ec', fg='#465940').pack(anchor='w', padx=12, pady=(18, 0))
+                continue
+            for col in range(max(2, self.columns)):
+                frame.columnconfigure(col, weight=1, uniform='books')
+            for col, path in enumerate(row):
+                self.draw_book_card(frame, col, path)
+
+    def draw_book_card(self, frame, column, path):
         colors = ['#667760', '#927256', '#626e79', '#836969', '#787151']
-        # Shelf scanning never parses document content.
-        counts = Counter(library_category(self.store.book(p)) for p in paths)
-        row, column, previous_category = 0, 0, None
-        for i, path in enumerate(paths):
-            state = self.store.book(path)
-            category = library_category(state)
-            if self.sort_order.get() == 'Category' and category != previous_category:
-                if column:
-                    row += 1
-                tk.Label(self.cards, text=f'{category}  ·  {counts[category]}', font=('Georgia', 18),
-                         bg='#f4f2ec', fg='#465940', anchor='w').grid(row=row, column=0,
-                         columnspan=columns, sticky='ew', padx=12, pady=(18, 0))
-                row += 1
-                column = 0
-                previous_category = category
-            title = library_title(path, state)
-            if len(title) > 135:
-                title = title[:132] + '…'
-            cell = tk.Frame(self.cards, bg='#f4f2ec', padx=12, pady=16)
-            cell.grid(row=row, column=column, sticky='nsew')
-            column += 1
-            if column == columns:
-                row += 1
-                column = 0
-            cover = tk.Frame(cell, bg=colors[int(book_key(path)[:2], 16) % len(colors)], width=175, height=212, cursor='hand2')
-            cover.pack(fill='x')
-            cover.pack_propagate(False)
-            stripe = tk.Frame(cover, bg='#ffffff', width=2)
-            stripe.pack(side='left', fill='y', padx=(8, 0), pady=10)
-            tag = tk.Label(cover, text=path.suffix[1:].upper(), bg=cover['bg'], fg='#ece9df', font=('Segoe UI', 8, 'bold'))
-            tag.pack(anchor='w', padx=16, pady=(18, 14))
-            label = tk.Label(cover, text=title, wraplength=166, justify='left', anchor='nw', bg=cover['bg'], fg='#fffaf0', font=('Georgia', 13))
-            label.pack(fill='both', expand=True, padx=16, pady=(0, 15))
-            for widget in (cover, stripe, tag, label):
-                widget.bind('<Button-1>', lambda e, p=path: self.open_book(p))
-            author = state.get('author', '')
-            if author:
-                tk.Label(cell, text=author if len(author) < 39 else author[:36] + '…',
-                         bg='#f4f2ec', fg='#787b72', font=('Segoe UI', 8)).pack(anchor='w', pady=(7, 0))
-            category_button = tk.Button(cell, text=category + ' ▾', command=lambda p=path: self.edit_category(p),
-                        bg='#f4f2ec', fg='#326650', activebackground='#e7e3d9', relief='flat',
-                        cursor='hand2', font=('Segoe UI', 9), anchor='w', padx=0)
-            category_button.pack(fill='x', pady=(4, 0))
-            progress = f"Continue · page {state.get('page', 0) + 1}" if 'page' in state else 'Start reading'
-            ttk.Button(cell, text=progress, command=lambda p=path: self.open_book(p)).pack(fill='x', pady=(9, 0))
-            count = len(state.get('marks', [])) + len(state.get('notes', []))
-            if count:
-                tk.Button(cell, text=f'{count} saved place' + ('s' if count != 1 else '') + ' →',
-                         command=lambda p=path: self.change_home_view('Saved places', p), relief='flat', bd=0,
-                         cursor='hand2', bg='#f4f2ec', fg='#326650', font=('Segoe UI', 9, 'underline')).pack(anchor='w', pady=(6, 0))
+        state = self.store.book(path)
+        category = library_category(state)
+        title = library_title(path, state)
+        if len(title) > 135:
+            title = title[:132] + '…'
+        cell = tk.Frame(frame, bg='#f4f2ec', padx=12, pady=16)
+        cell.grid(row=0, column=column, sticky='nsew')
+        cover = tk.Frame(cell, bg=colors[int(book_key(path)[:2], 16) % len(colors)], width=175, height=212, cursor='hand2')
+        cover.pack(fill='x')
+        cover.pack_propagate(False)
+        stripe = tk.Frame(cover, bg='#ffffff', width=2)
+        stripe.pack(side='left', fill='y', padx=(8, 0), pady=10)
+        tag = tk.Label(cover, text=path.suffix[1:].upper(), bg=cover['bg'], fg='#ece9df', font=('Segoe UI', 8, 'bold'))
+        tag.pack(anchor='w', padx=16, pady=(18, 14))
+        label = tk.Label(cover, text=title, wraplength=166, justify='left', anchor='nw', bg=cover['bg'], fg='#fffaf0', font=('Georgia', 13))
+        label.pack(fill='both', expand=True, padx=16, pady=(0, 15))
+        for widget in (cover, stripe, tag, label):
+            widget.bind('<Button-1>', lambda e, p=path: self.open_book(p))
+        author = state.get('author', '')
+        if author:
+            tk.Label(cell, text=author if len(author) < 39 else author[:36] + '…',
+                     bg='#f4f2ec', fg='#787b72', font=('Segoe UI', 8)).pack(anchor='w', pady=(7, 0))
+        category_button = tk.Button(cell, text=category + ' ▾', command=lambda p=path: self.edit_category(p),
+                    bg='#f4f2ec', fg='#326650', activebackground='#e7e3d9', relief='flat',
+                    cursor='hand2', font=('Segoe UI', 9), anchor='w', padx=0)
+        category_button.pack(fill='x', pady=(4, 0))
+        progress = f"Continue · page {state.get('page', 0) + 1}" if 'page' in state else 'Start reading'
+        ttk.Button(cell, text=progress, command=lambda p=path: self.open_book(p)).pack(fill='x', pady=(9, 0))
+        count = len(state.get('marks', [])) + len(state.get('notes', []))
+        if count:
+            tk.Button(cell, text=f'{count} saved place' + ('s' if count != 1 else '') + ' →',
+                     command=lambda p=path: self.change_home_view('Saved places', p), relief='flat', bd=0,
+                     cursor='hand2', bg='#f4f2ec', fg='#326650', font=('Segoe UI', 9, 'underline')).pack(anchor='w', pady=(6, 0))
 
     def show_shelf(self):
         if self.focus_reading:
@@ -1052,10 +1117,16 @@ def main():
     fitz.TOOLS.mupdf_display_warnings(False)
     release_mutex = hold_install_mutex(BASE)
     try:
-        app = Reader()
-        if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
-            app.after(150, lambda: app.open_book(sys.argv[1]))
-        app.mainloop()
+        directory = Path(os.environ.get('QUIET_READER_DATA', BASE / 'data')).resolve()
+        path = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and Path(sys.argv[1]).is_file() else None
+        with profile_session(directory, path) as session:
+            if session is None:
+                return
+            app = Reader(directory)
+            session.attach(app)
+            if path:
+                app.after(150, lambda: app.open_book(path))
+            app.mainloop()
     finally:
         release_mutex()
 
